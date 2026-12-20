@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,11 @@ import xgboost as xgb
 from sklearn.decomposition import PCA
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import StandardScaler
+
+# Bundles unpickle classes from the top-level `model_components` module.
+_APP_DIR = str(Path(__file__).resolve().parent)
+if _APP_DIR not in sys.path:
+    sys.path.insert(0, _APP_DIR)
 
 try:
     from .hotspot_analytics import build_heatmap_points, build_hotspot_summary
@@ -295,6 +301,16 @@ def load_model2_artifact(project_root: Path) -> dict[str, Any]:
 
 
 def predict_model1_closure(feature_row: pd.Series, model1_bundle: dict[str, Any]) -> dict[str, Any]:
+    if model1_bundle.get("format") == "v2":
+        closure_probability = float(np.clip(model1_bundle["model"].predict_proba(pd.DataFrame([feature_row]))[0, 1], 0, 1))
+        threshold = float(model1_bundle.get("optimal_threshold", 0.5))
+        return {
+            "road_closure_probability": closure_probability,
+            "road_closure_label": int(closure_probability >= threshold),
+            "model1_threshold": threshold,
+            "model_source": f"model1_v2[{model1_bundle.get('selected_configuration', 'ensemble')}]",
+        }
+
     model_input_cols = model1_bundle["model_input_cols"]
     encoded_feature_cols = model1_bundle["encoded_feature_cols"]
     preprocessor = model1_bundle["preprocessor"]
@@ -431,7 +447,7 @@ def predict_model2_duration_from_model(
         n_classes = len(class_order)
         component_probabilities: dict[str, np.ndarray] = {}
         for name, component in models.items():
-            raw = np.asarray(component.predict_proba(x_model))
+            raw = np.asarray(component.predict_proba(x_row if model2_artifact.get("format") == "v2" else x_model))
             classes = np.asarray(getattr(component, "classes_", np.arange(raw.shape[1])), dtype=int)
             aligned = np.zeros((len(raw), n_classes), dtype=float)
             for source_index, class_code in enumerate(classes):
@@ -480,7 +496,6 @@ def predict_model2_duration_from_model(
             raise ValueError("Model 2 artifact missing feature_cols.")
 
         x_row = pd.DataFrame([feature_row]).copy()
-        # Support either naming convention from Model 2 training notebook.
         x_row["road_closure_probability"] = float(closure_probability)
         x_row["model1_closure_probability"] = float(closure_probability)
 
@@ -505,7 +520,6 @@ def predict_model2_duration_from_model(
         prediction_confidence = float(max(duration_probs.values())) if duration_probs else 0.0
         model_source = "model2_v1_duration_band_model"
 
-    # Ensure all expected classes are present for downstream UI/heatmap logic.
     for label in ["short", "medium", "long", "very_long"]:
         duration_probs.setdefault(label, 0.0)
 
@@ -561,7 +575,7 @@ def _load_historical_df(project_root: Path) -> pd.DataFrame:
     pred_candidates = [
         project_root / "outputs" / "model_duration_band" / "model2_duration_band_test_predictions.csv",
         project_root / "outputs" / "model_duration_band" / "model2_v1_duration_band_predictions.csv",
-        project_root / "outputs" / "model2_v1_duration_band_predictions.csv",  # backward compatibility
+        project_root / "outputs" / "model2_v1_duration_band_predictions.csv",
     ]
     pred_path = next((p for p in pred_candidates if p.exists()), None)
     if pred_path is not None and "_source_row" in df.columns:
@@ -655,7 +669,6 @@ def score_current_event(current_event: dict[str, Any], artifacts: PipelineArtifa
     event_df = pd.DataFrame([current_event]).copy()
     event_df = _ensure_text_columns(event_df, ["corridor", "junction", "police_station", "event_cause"])
 
-    # Remove any pre-existing recommendation outputs inherited from template rows.
     rec_cols = [
         "risk_level",
         "risk_score",

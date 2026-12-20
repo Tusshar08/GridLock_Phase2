@@ -1,138 +1,101 @@
 # RoadGuard AI
 
-RoadGuard AI is a Streamlit dashboard for traffic event response planning. It uses trained road-closure and clearance-time models, hotspot analytics, and similar-incident retrieval to turn a new traffic report into a suggested field response plan.
+Streamlit dashboard for traffic event response planning. For a new traffic report it predicts the chance of a road closure and the expected clearance time, then suggests a field response plan, shows similar past incidents and a city hotspot heatmap.
 
-## What It Does
+## Features
 
-- Estimates overall event risk.
-- Predicts road closure likelihood.
-- Estimates expected clearance-time band.
-- Suggests manpower, barricading, diversion, control-room updates, and equipment.
-- Shows similar past incidents for context.
-- Displays a city hotspot view using Mappls when credentials are available.
+- Road-closure probability and clearance-time band (short / medium / long / very long).
+- Overall risk score with manpower, barricading, diversion, control-room and equipment suggestions.
+- Similar past incidents.
+- Interactive Mappls hotspot heatmap with zoom, fit and jump-to-latest-event controls.
+
+## Model Performance
+
+Chronological split (70% train / 15% validation / 15% most recent events as test). Scores are on the test window.
+
+| Model | Metric | Previous | Current |
+|---|---|---|---|
+| Road closure (CatBoost) | ROC-AUC | 0.855 | **0.889** |
+| | PR-AUC (8% positive class) | 0.483 | **0.631** |
+| | F1 / recall | n/a | 0.61 / 0.71 |
+| Clearance band (LightGBM + XGBoost + CatBoost blend) | Log-loss | 1.204 | **1.122** |
+| | Accuracy / macro-F1 | 0.467 / 0.425 | 0.461 / 0.404 |
+| | Within one band | n/a | 0.749 |
+
+Compared: LightGBM, XGBoost, CatBoost and weighted blends. A TF-IDF model over the event descriptions was also tested; it improved validation but not test, so it is not used.
 
 ## Repository Layout
 
 ```text
 app/
-  streamlit_app.py                         # RoadGuard AI dashboard
-  pipeline_engine.py                       # Loads artifacts and runs prediction workflow
-  hotspot_analytics.py                     # Hotspot summary and heatmap point generation
-  risk_scoring_recommendation_engine.py    # Risk scoring and response recommendations
-  similarity_incident_retrieval.py         # Similar historical incident lookup
-
-data/
-  Astram event data_anonymized ... .csv    # Source event data
-
-notebooks/
-  EDA/                                     # Exploratory analysis
-  feature_engineering/                     # Feature creation notebooks
-  model1/                                  # Road closure model notebooks
-  model2/                                  # Clearance-time model notebooks
-
+  streamlit_app.py                       # dashboard and hotspot map
+  pipeline_engine.py                     # loads models, runs the prediction workflow
+  model_components.py                    # model wrappers used by the notebooks and the app
+  hotspot_analytics.py                   # hotspot scores and heatmap points
+  risk_scoring_recommendation_engine.py  # risk score and response plan
+  similarity_incident_retrieval.py       # similar incident lookup
+data/                                    # source event data
+notebooks/                               # EDA, features, Model 1, Model 2 (run in this order)
 outputs/
-  features/                                # Model-ready feature tables
-  model_road_closure/                      # Model 1 artifacts and handoff data
-  model_duration_band/                     # Model 2 artifacts and handoff data
+  features/                              # feature tables (feature-engineering notebook)
+  model_road_closure/                    # Model 1 bundle, predictions, Model 2 handoff
+  model_duration_band/                   # Model 2 bundle, test predictions, app history table
 ```
-
-Generated app runtime outputs under `outputs/recommendations/` and `outputs/similarity/` are ignored by git.
 
 ## Setup
 
-Create and activate a virtual environment:
+Requires Python 3.12+.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
+python -m venv .venv
+.venv\Scripts\activate            # Windows
+source .venv/bin/activate         # macOS / Linux
 pip install -r requirements.txt
 ```
 
-## Mappls Credentials
+`requirements-dev.txt` adds the notebook tools (optuna, shap, plots).
 
-Copy the example secrets file:
+## Mappls Key
 
-```bash
-cp .streamlit/secrets.example.toml .streamlit/secrets.toml
+The hotspot map needs a Mappls key.
+
+1. In the Mappls console, create a web application.
+2. Allowed domains: `localhost` and your Streamlit app domain, e.g. `roadguard-ai.streamlit.app`. Leave IP empty.
+3. Copy the static key from the application's credentials.
+4. Create `.streamlit/secrets.toml` (git-ignored) and paste it:
+
+```toml
+MAPPLS_STATIC_KEY = "your-key"
 ```
 
-Then fill in one of the following:
+`CLIENT_ID` / `CLIENT_SECRET` also work if your account provides them.
 
-- `CLIENT_ID` and `CLIENT_SECRET` for OAuth token generation.
-- Or `MAPPLS_STATIC_KEY` / `MAPPLS_ACCESS_TOKEN` if you already have a valid Web SDK token.
+If the key is missing or rejected, the Hotspot View shows the reason.
 
-The app can still run without Mappls credentials, but the hotspot map will fall back to Streamlit's basic map view.
-
-## Run the App
-
-From the project root:
+## Run
 
 ```bash
 streamlit run app/streamlit_app.py
 ```
 
-If you are using the local virtual environment directly:
+Open http://localhost:8501. If the folder was moved and you get `Fatal error in launcher`, use `python -m streamlit run app/streamlit_app.py`.
 
-```bash
-.venv/bin/streamlit run app/streamlit_app.py
-```
+## Retrain
 
-Then open the local URL printed by Streamlit, usually:
+Install `requirements-dev.txt`, then run the notebooks top to bottom in this order:
 
-```text
-http://localhost:8501
-```
+1. `notebooks/EDA/01_eda_astram_event_data.ipynb` (analysis only, writes nothing)
+2. `notebooks/feature_engineering/01_feature_engineering_astram_event_data_v1.ipynb` → `outputs/features/*.csv`
+3. `notebooks/model1/model_road_closure.ipynb` → `outputs/model_road_closure/` (bundle, predictions, Model 2 handoff)
+4. `notebooks/model2/model_duration_band.ipynb` → `outputs/model_duration_band/` (bundle, test predictions, history table)
 
-## Deploy on Render
+The final section of each model notebook trains and saves the model the app uses.
 
-This repo includes a Render Blueprint file at `render.yaml`.
+## Deploy (Streamlit Community Cloud)
 
-1. Push the repository to GitHub.
-2. In Render, choose `New` -> `Blueprint`.
-3. Connect the GitHub repository.
-4. Render will read `render.yaml` and create the `roadguard-ai` web service.
-5. Add the required environment variables in Render:
+1. Push to GitHub. Make sure `.streamlit/secrets.toml` is not committed.
+2. On https://share.streamlit.io: **Create app**, choose the repo and branch, main file `app/streamlit_app.py`, and an App URL such as `roadguard-ai`.
+3. **Advanced settings**: Python 3.12, and paste your `secrets.toml` contents into **Secrets**.
+4. Deploy, then add the app domain to your Mappls application.
 
-```text
-CLIENT_ID
-CLIENT_SECRET
-```
-
-Optional if you have a valid static Mappls Web SDK token:
-
-```text
-MAPPLS_STATIC_KEY
-```
-
-The Render service uses:
-
-```bash
-pip install -r render-requirements.txt
-```
-
-And starts the app with:
-
-```bash
-streamlit run app/streamlit_app.py --server.address 0.0.0.0 --server.port $PORT --server.headless true
-```
-
-If you deploy manually instead of using the Blueprint, create a Python Web Service and use the same build and start commands above.
-
-## Main Workflow
-
-1. Open the `Response Plan` tab.
-2. Enter the traffic event details.
-3. Click `Get Response Plan`.
-4. Review the risk metrics, recommended field plan, priority actions, and similar past events.
-5. Use the `Hotspot View` tab to inspect high-attention areas across the city.
-
-## Notes
-
-- Keep `.streamlit/secrets.toml` private. It is ignored by git.
-- Large generated outputs and local runtime files should not be committed.
-- The app expects the trained model artifacts under `outputs/model_road_closure/` and `outputs/model_duration_band/`.
+New commits to the branch redeploy automatically.

@@ -22,7 +22,7 @@ st.set_page_config(page_title="RoadGuard AI", page_icon="🚦", layout="wide")
 
 @st.cache_resource
 def load_runtime_artifacts():
-    return run_full_pipeline(PROJECT_ROOT, persist_outputs=True)
+    return run_full_pipeline(PROJECT_ROOT, persist_outputs=False)
 
 
 @st.cache_data
@@ -89,26 +89,34 @@ def fetch_mappls_oauth_token(client_id: str, client_secret: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
+PLACEHOLDER_PREFIXES = ("your_", "optional_", "paste_")
+
+
 def resolve_mappls_auth() -> dict:
-    client_id = get_secret("CLIENT_ID")
-    client_secret = get_secret("CLIENT_SECRET")
+    """Mappls token from CLIENT_ID/CLIENT_SECRET, else MAPPLS_STATIC_KEY."""
+    def real(value: str) -> str:
+        return "" if value.lower().startswith(PLACEHOLDER_PREFIXES) else value
+
+    client_id, client_secret = real(get_secret("CLIENT_ID")), real(get_secret("CLIENT_SECRET"))
+    oauth_error = ""
     if client_id and client_secret:
         try:
             token_result = fetch_mappls_oauth_token(client_id, client_secret)
             access_token = str(token_result.get("access_token", "")).strip()
             if access_token:
-                return {"ok": True, "access_token": access_token, "source": "oauth_client_credentials"}
+                return {"ok": True, "access_token": access_token, "source": "CLIENT_ID / CLIENT_SECRET"}
+            oauth_error = "Mappls returned no access token. Check that the Client ID and Client Secret are correct."
         except Exception as exc:
-            return {"ok": False, "source": "oauth_error", "error": f"Mappls OAuth token generation failed: {exc}"}
+            oauth_error = f"Mappls rejected CLIENT_ID / CLIENT_SECRET ({exc}). Check that both values are copied correctly."
 
-    static_key = get_secret("MAPPLS_STATIC_KEY") or get_secret("MAPPLS_ACCESS_TOKEN")
+    static_key = real(get_secret("MAPPLS_STATIC_KEY") or get_secret("MAPPLS_ACCESS_TOKEN"))
     if static_key:
-        return {"ok": True, "access_token": static_key, "source": "secrets_static_key"}
+        return {"ok": True, "access_token": static_key, "source": "MAPPLS_STATIC_KEY"}
 
     return {
         "ok": False,
-        "source": "missing_secret",
-        "error": "Missing MAPPLS_STATIC_KEY in .streamlit/secrets.toml.",
+        "source": "oauth_error" if oauth_error else "missing_secret",
+        "error": oauth_error or "Mappls key not found. Add MAPPLS_STATIC_KEY to .streamlit/secrets.toml (or the app's Secrets on Streamlit Cloud).",
     }
 
 
@@ -164,239 +172,127 @@ def event_input_form(history_df: pd.DataFrame, input_reference_df: pd.DataFrame 
     }
 
 
-def show_mappls_map(points: list[dict], center: tuple[float, float], token: str | None) -> None:
-    if not token:
-        st.map(pd.DataFrame(points).rename(columns={"latitude": "lat", "longitude": "lon"})[["lat", "lon"]])
-        return
+HOTSPOT_MAP_TEMPLATE = """
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+      html, body { margin:0; padding:0; height:100%; font:13px/1.4 system-ui, -apple-system, Segoe UI, Arial, sans-serif; }
+      #wrap { position:relative; height:__HEIGHT__px; width:100%; background:#e5e7eb; border-radius:10px; overflow:hidden; }
+      #map { position:absolute; inset:0; }
+      .panel { position:absolute; z-index:1000; background:#fff; border-radius:8px; box-shadow:0 1px 8px rgba(15,23,42,.25); padding:8px 10px; }
+      .legend { left:12px; bottom:12px; }
+      .gradient { width:160px; height:10px; border-radius:999px; margin:6px 0 2px; background:linear-gradient(90deg,#22c55e,#fde047,#f97316,#dc2626); }
+      .tools { top:12px; right:12px; display:flex; gap:6px; padding:6px; }
+      .tools button { border:1px solid #cbd5e1; background:#fff; border-radius:6px; padding:5px 9px; cursor:pointer; font:600 12px system-ui, Arial; color:#0f172a; }
+      .tools button:hover { background:#f1f5f9; }
+      .badge { top:12px; left:12px; max-width:55%; font-size:12px; color:#991b1b; background:#fef2f2; }
+      .live-dot { width:16px; height:16px; border-radius:999px; background:#2563eb; border:3px solid #fff; box-shadow:0 0 0 3px rgba(37,99,235,.45); animation:pulse 1.6s infinite; }
+      @keyframes pulse { 0% { box-shadow:0 0 0 0 rgba(37,99,235,.6); } 100% { box-shadow:0 0 0 16px rgba(37,99,235,0); } }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <div id="map"></div>
+      <div class="panel badge" id="engine" style="display:none"></div>
+      <div class="panel tools">
+        <button id="zin" title="Zoom in">+</button>
+        <button id="zout" title="Zoom out">&minus;</button>
+        <button id="fit" title="Fit all events">Fit</button>
+        <button id="live" title="Go to latest event">Latest event</button>
+      </div>
+      <div class="panel legend">
+        <strong>Heat intensity</strong>
+        <div class="gradient"></div>
+        <div style="display:flex;justify-content:space-between;"><span>Lower</span><span>Higher</span></div>
+      </div>
+    </div>
+    <script>
+      const points = __POINTS__;
+      const center = __CENTER__;
+      const token = __TOKEN__;
+      const live = points.find(p => p.is_live) || null;
+      const maxW = Math.max(1, ...points.map(p => p.weight));
+      let api = null;      // {zoomIn, zoomOut, fit, goLive}
+      let timer = null;
 
-    html = f"""
-    <!doctype html>
-    <html>
-      <head>
-        <meta name="viewport" content="initial-scale=1.0, maximum-scale=1.0">
-        <style>
-          html, body, #map {{ margin:0; padding:0; height:520px; width:100%; }}
-          .legend {{ position:absolute; left:14px; bottom:14px; background:white; padding:10px 12px; border-radius:8px; font:13px Arial; z-index:999; box-shadow:0 1px 8px rgba(15,23,42,.25); }}
-          .dot {{ display:inline-block; width:10px; height:10px; border-radius:999px; margin-right:6px; }}
-        </style>
-      </head>
-      <body>
-        <div id="map"></div>
-        <div class="legend">
-          <div><span class="dot" style="background:{RISK_COLORS['critical']}"></span>Critical</div>
-          <div><span class="dot" style="background:{RISK_COLORS['high']}"></span>High</div>
-          <div><span class="dot" style="background:{RISK_COLORS['medium']}"></span>Medium</div>
-          <div><span class="dot" style="background:{RISK_COLORS['low']}"></span>Low</div>
-        </div>
-        <script>
-          const points = {json.dumps(points)};
-          window.initMap = function() {{
-            const map = new mappls.Map('map', {{
-              center: [{center[0]}, {center[1]}],
-              zoom: 11,
-              zoomControl: true,
-              scrollZoom: true,
-              doubleClickZoom: true,
-              geolocation: false
-            }});
-            map.addListener('load', function() {{
-              points.forEach(function(p) {{
-                const color = p.color || '#2563eb';
-                const size = p.is_input ? 24 : 14;
-                const marker = new mappls.Marker({{
-                  map: map,
-                  position: {{lat: p.latitude, lng: p.longitude}},
-                  icon: {{
-                    html: '<div style="width:' + size + 'px;height:' + size + 'px;border-radius:999px;background:' + color + ';border:3px solid white;box-shadow:0 0 0 2px rgba(15,23,42,.2);"></div>',
-                    width: size,
-                    height: size
-                  }}
-                }});
-                marker.addListener('click', function() {{
-                  new mappls.InfoWindow({{
-                    map: map,
-                    position: {{lat: p.latitude, lng: p.longitude}},
-                    content: '<b>' + p.title + '</b><br>' + p.subtitle
-                  }});
-                }});
-              }});
-            }});
-          }};
+      function popup(p) { return '<b>' + p.title + '</b><br>' + p.subtitle; }
+      function setEngine(text) { const b = document.getElementById('engine'); b.textContent = text; b.style.display = text ? 'block' : 'none'; }
+      function bounds() {
+        const lats = points.map(p => p.latitude), lngs = points.map(p => p.longitude);
+        return [[Math.min(...lats), Math.min(...lngs)], [Math.max(...lats), Math.max(...lngs)]];
+      }
+
+      function fail(reason) { clearTimeout(timer); setEngine('Map could not load: ' + reason + '.'); }
+
+      // Mappls native map + native HeatmapLayer
+      function startMappls() {
+        timer = setTimeout(() => { if (!api) fail('Mappls did not accept the key (check the key and the allowed domains in the Mappls console)'); }, 9000);
+        window.initMap = function () {
+          try {
+            const map = new mappls.Map('map', { center: center, zoom: 11, zoomControl: false, scrollZoom: true, doubleClickZoom: true, geolocation: false });
+            map.addListener('load', function () {
+              try {
+                const data = [];
+                points.forEach(p => { const copies = 1 + Math.round(2 * p.weight / maxW); for (let i = 0; i < copies; i++) data.push({ lat: p.latitude, lng: p.longitude }); });
+                new mappls.HeatmapLayer({ map: map, data: data, opacity: 0.85, radius: 18, fitbounds: points.length > 1,
+                  gradient: ['rgba(0,0,0,0)', '#22c55e', '#fde047', '#f97316', '#dc2626'] });
+                points.filter(p => !p.is_live).slice(0, 60).forEach(p => {
+                  const m = new mappls.Marker({ map: map, position: { lat: p.latitude, lng: p.longitude },
+                    icon: { html: '<div style="width:7px;height:7px;border-radius:999px;background:#111827;border:1px solid #fff;opacity:.75"></div>', width: 7, height: 7 } });
+                  m.addListener('click', () => new mappls.InfoWindow({ map: map, position: { lat: p.latitude, lng: p.longitude }, content: popup(p) }));
+                });
+                if (live) {
+                  new mappls.Marker({ map: map, position: { lat: live.latitude, lng: live.longitude },
+                    icon: { html: '<div class="live-dot"></div>', width: 16, height: 16 } });
+                }
+                const step = d => { const z = Number(map.getZoom()) || 11; (map.setZoom ? map.setZoom(z + d) : map.zoomTo(z + d)); };
+                api = {
+                  zoomIn: () => step(1), zoomOut: () => step(-1),
+                  fit: () => { const b = bounds(); map.fitBounds ? map.fitBounds([[b[0][1], b[0][0]], [b[1][1], b[1][0]]], { padding: 30 }) : map.setCenter(center); },
+                  goLive: () => { if (!live) return; map.setCenter({ lat: live.latitude, lng: live.longitude }); map.setZoom(15); }
+                };
+                clearTimeout(timer);
+                setEngine('');
+              } catch (err) { fail('the Mappls heatmap layer failed'); }
+            });
+          } catch (err) { fail('the Mappls map failed to start'); }
+        };
+        const urls = [
+          'https://sdk.mappls.com/map/sdk/web?v=3.0&layer=vector&access_token=' + token + '&callback=initMap',
+          'https://apis.mappls.com/advancedmaps/api/' + token + '/map_sdk?layer=vector&v=3.0&callback=initMap'
+        ];
+        (function load(i) {
           const sdk = document.createElement('script');
-          sdk.src = 'https://apis.mappls.com/advancedmaps/api/{token}/map_sdk?layer=vector&v=3.0&callback=initMap';
+          sdk.src = urls[i];
+          sdk.onerror = () => { if (i + 1 < urls.length) { load(i + 1); } else { fail('the Mappls SDK could not be reached'); } };
           document.head.appendChild(sdk);
-        </script>
-      </body>
-    </html>
-    """
-    components.html(html, height=540, scrolling=False)
+        })(0);
+      }
+
+      document.getElementById('zin').onclick = () => { try { api && api.zoomIn(); } catch (e) {} };
+      document.getElementById('zout').onclick = () => { try { api && api.zoomOut(); } catch (e) {} };
+      document.getElementById('fit').onclick = () => { try { api && api.fit(); } catch (e) {} };
+      document.getElementById('live').onclick = () => { try { api && api.goLive(); } catch (e) {} };
+      if (!live) document.getElementById('live').style.display = 'none';
+      startMappls();
+    </script>
+  </body>
+</html>
+"""
 
 
-def show_mappls_heatmap(points: list[dict], center: tuple[float, float], token: str | None) -> None:
-    if not token:
-        st.warning("Mappls token unavailable. Showing Streamlit fallback map.")
-        st.map(pd.DataFrame(points).rename(columns={"latitude": "lat", "longitude": "lon"})[["lat", "lon"]])
-        return
-
-    html = f"""
-    <!doctype html>
-    <html>
-      <head>
-        <meta name="viewport" content="initial-scale=1.0, maximum-scale=1.0">
-        <style>
-          html, body, #map-wrap, #map {{ margin:0; padding:0; height:560px; width:100%; }}
-          #map-wrap {{ position:relative; background:#e5e7eb; }}
-          #heat-canvas {{ position:absolute; inset:0; z-index:5; pointer-events:none; mix-blend-mode:multiply; }}
-          .legend {{ position:absolute; left:14px; bottom:14px; background:white; padding:10px 12px; border-radius:8px; font:13px Arial; z-index:20; box-shadow:0 1px 8px rgba(15,23,42,.25); }}
-          .gradient {{ width:150px; height:12px; border-radius:999px; background:linear-gradient(90deg, rgba(34,197,94,.1), #fde047, #f97316, #dc2626); margin:7px 0; }}
-          .note {{ position:absolute; top:14px; right:14px; background:white; padding:8px 10px; border-radius:8px; font:12px Arial; z-index:20; box-shadow:0 1px 8px rgba(15,23,42,.2); }}
-        </style>
-      </head>
-      <body>
-        <div id="map-wrap">
-          <div id="map"></div>
-          <canvas id="heat-canvas"></canvas>
-          <div class="note">Darker areas may need faster attention</div>
-          <div class="legend">
-            <strong>Heat Intensity</strong>
-            <div class="gradient"></div>
-            <div style="display:flex; justify-content:space-between; gap:16px;"><span>Lower</span><span>Higher</span></div>
-          </div>
-        </div>
-        <script>
-          const points = {json.dumps(points)};
-          const initialCenter = [{center[0]}, {center[1]}];
-          const zoom = 11;
-
-          function getMapCenter(map) {{
-            try {{
-              const current = map && map.getCenter ? map.getCenter() : null;
-              if (Array.isArray(current) && current.length >= 2) {{
-                return [Number(current[0]), Number(current[1])];
-              }}
-              if (current) {{
-                const lat = Number(current.lat ?? current.latitude);
-                const lng = Number(current.lng ?? current.lon ?? current.longitude);
-                if (Number.isFinite(lat) && Number.isFinite(lng)) {{
-                  return [lat, lng];
-                }}
-              }}
-            }} catch (error) {{}}
-            return initialCenter;
-          }}
-
-          function getMapZoom(map) {{
-            try {{
-              const currentZoom = map && map.getZoom ? Number(map.getZoom()) : zoom;
-              return Number.isFinite(currentZoom) ? currentZoom : zoom;
-            }} catch (error) {{
-              return zoom;
-            }}
-          }}
-
-          function mercatorProject(lat, lon, zoomLevel, width, height, mapCenter) {{
-            const tileSize = 256;
-            const scale = tileSize * Math.pow(2, zoomLevel);
-            const lngX = (lon + 180) / 360 * scale;
-            const sinLat = Math.sin(lat * Math.PI / 180);
-            const latY = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * scale;
-            const centerX = (mapCenter[1] + 180) / 360 * scale;
-            const centerSinLat = Math.sin(mapCenter[0] * Math.PI / 180);
-            const centerY = (0.5 - Math.log((1 + centerSinLat) / (1 - centerSinLat)) / (4 * Math.PI)) * scale;
-            return {{
-              x: width / 2 + (lngX - centerX),
-              y: height / 2 + (latY - centerY)
-            }};
-          }}
-
-          function drawHeatmap(map) {{
-            const canvas = document.getElementById('heat-canvas');
-            const wrap = document.getElementById('map-wrap');
-            const ratio = window.devicePixelRatio || 1;
-            const width = wrap.clientWidth;
-            const height = wrap.clientHeight;
-            const mapCenter = getMapCenter(map);
-            const mapZoom = getMapZoom(map);
-            canvas.width = width * ratio;
-            canvas.height = height * ratio;
-            canvas.style.width = width + 'px';
-            canvas.style.height = height + 'px';
-            const ctx = canvas.getContext('2d');
-            ctx.scale(ratio, ratio);
-            ctx.clearRect(0, 0, width, height);
-
-                        points.forEach(function(p) {{
-              const px = mercatorProject(p.latitude, p.longitude, mapZoom, width, height, mapCenter);
-                            const radius = (p.is_live ? 42 : 24) + Math.min(44, p.weight * 28);
-                            const alpha = Math.min(0.5, (p.is_live ? 0.22 : 0.12) + p.weight * 0.14);
-              const gradient = ctx.createRadialGradient(px.x, px.y, 0, px.x, px.y, radius);
-                            gradient.addColorStop(0, p.is_live ? 'rgba(37,99,235,' + alpha + ')' : 'rgba(220,38,38,' + alpha + ')');
-              gradient.addColorStop(0.35, 'rgba(249,115,22,' + (alpha * 0.7) + ')');
-              gradient.addColorStop(0.68, 'rgba(253,224,71,' + (alpha * 0.34) + ')');
-              gradient.addColorStop(1, 'rgba(34,197,94,0)');
-              ctx.fillStyle = gradient;
-              ctx.beginPath();
-              ctx.arc(px.x, px.y, radius, 0, Math.PI * 2);
-              ctx.fill();
-            }});
-          }}
-
-          window.initMap = function() {{
-            const map = new mappls.Map('map', {{
-              center: initialCenter,
-              zoom: zoom,
-              zoomControl: true,
-              scrollZoom: true,
-              doubleClickZoom: true,
-              geolocation: false
-            }});
-            let pendingDraw = null;
-            function scheduleHeatmapDraw() {{
-              if (pendingDraw) {{
-                window.cancelAnimationFrame(pendingDraw);
-              }}
-              pendingDraw = window.requestAnimationFrame(function() {{
-                drawHeatmap(map);
-                pendingDraw = null;
-              }});
-            }}
-            map.addListener('load', function() {{
-              scheduleHeatmapDraw();
-              points.slice(0, 60).forEach(function(p) {{
-                const marker = new mappls.Marker({{
-                  map: map,
-                  position: {{lat: p.latitude, lng: p.longitude}},
-                  icon: {{
-                    html: '<div style="width:7px;height:7px;border-radius:999px;background:#111827;border:1px solid white;opacity:.75"></div>',
-                    width: 7,
-                    height: 7
-                  }}
-                }});
-                marker.addListener('click', function() {{
-                  new mappls.InfoWindow({{
-                    map: map,
-                    position: {{lat: p.latitude, lng: p.longitude}},
-                    content: '<b>' + p.title + '</b><br>' + p.subtitle
-                  }});
-                }});
-              }});
-            }});
-            ['move', 'drag', 'dragend', 'zoom', 'zoomend'].forEach(function(eventName) {{
-              try {{
-                map.addListener(eventName, scheduleHeatmapDraw);
-              }} catch (error) {{}}
-            }});
-            window.addEventListener('resize', scheduleHeatmapDraw);
-          }};
-
-          const sdk = document.createElement('script');
-          sdk.src = 'https://apis.mappls.com/advancedmaps/api/{token}/map_sdk?layer=vector&v=3.0&callback=initMap';
-          document.head.appendChild(sdk);
-        </script>
-      </body>
-    </html>
-    """
-    components.html(html, height=580, scrolling=False)
+def show_hotspot_map(points: list[dict], center: tuple[float, float], token: str, height: int = 560) -> None:
+    """Hotspot heatmap on Mappls."""
+    html = (
+        HOTSPOT_MAP_TEMPLATE.replace("__POINTS__", json.dumps(points))
+        .replace("__CENTER__", json.dumps([float(center[0]), float(center[1])]))
+        .replace("__TOKEN__", json.dumps(token))
+        .replace("__HEIGHT__", str(height))
+    )
+    components.html(html, height=height + 10, scrolling=False)
 
 
 def main() -> None:
@@ -515,7 +411,7 @@ def main() -> None:
         st.caption("Use this view to see where events may need extra attention. Your latest reported event is highlighted when available.")
         c1, c2, c3 = st.columns(3)
         with c1:
-            max_points = st.slider("Events to show", 100, 2000, 800, step=100)
+            max_points = st.slider("Events to show", 100, 3500, 1500, step=100)
         with c2:
             selected_causes = st.multiselect("Show only these causes", sorted(df["event_cause"].unique()), format_func=display_option)
         with c3:
@@ -533,12 +429,14 @@ def main() -> None:
             selected_corridors=selected_corridors,
             live_event_row=live_event_row,
         )
-        if heat_points:
+        if not access_token:
+            st.error(token_result.get("error"), icon="⚠️")
+        elif heat_points:
             center = (
                 sum(point["latitude"] for point in heat_points) / len(heat_points),
                 sum(point["longitude"] for point in heat_points) / len(heat_points),
             )
-            show_mappls_heatmap(heat_points, center, access_token)
+            show_hotspot_map(heat_points, center, access_token)
         else:
             st.info("No heatmap points match the current filters.")
 

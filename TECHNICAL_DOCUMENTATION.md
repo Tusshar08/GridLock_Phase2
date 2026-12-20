@@ -52,12 +52,13 @@ The final system is exposed through a Streamlit dashboard named RoadGuard AI.
 - Similar past events table.
 - Hotspot map for city-wide attention areas.
 - Optional Mappls integration with OAuth-based token generation.
-- Render deployment support through `render.yaml`.
+- Deployment on Streamlit Community Cloud.
 
 ## Repository Structure
 
 ```text
 app/
+  model_components.py                      # Model wrappers shared by training and the app
   streamlit_app.py
   pipeline_engine.py
   hotspot_analytics.py
@@ -79,9 +80,8 @@ outputs/
   model_duration_band/
 
 README.md
-render.yaml
-render-requirements.txt
 requirements.txt
+requirements-dev.txt
 ```
 
 ## System Architecture
@@ -143,20 +143,22 @@ Current production artifact:
 outputs/model_road_closure/model1_inference_bundle.pkl
 ```
 
-The active implementation loads this bundle in `app/pipeline_engine.py` and uses:
-
-- Calibrated LightGBM probability.
-- Calibrated XGBoost probability.
-- Weighted ensemble probability.
-- Operational threshold stored in the model bundle.
+The bundle is produced by the final section of `notebooks/model1/model_road_closure.ipynb`, which compares LightGBM, XGBoost and CatBoost (plus weighted blends) on a chronological 70/15/15 split and selects by validation PR-AUC. The selected model is then refit on all data with the early-stopped iteration count.
 
 Current bundle details:
 
-- LightGBM weight: `0.95`
-- XGBoost weight: `0.05`
-- Operational threshold: approximately `0.281`
-- Model input columns: `91`
-- Encoded feature columns: `638`
+- Selected model: CatBoost with native categorical handling (no one-hot encoding, unseen categories are safe).
+- Model input columns: `91` (raw feature row; wrapper class `TabularGBM` in `app/model_components.py`).
+- Operational threshold: approximately `0.138` (maximises F1 on validation; the positive class is about 8% of events).
+
+Held-out test window (most recent 15% of events):
+
+| Metric | Previous bundle | Current |
+|---|---|---|
+| ROC-AUC | 0.855 | 0.889 |
+| PR-AUC | 0.483 | 0.631 |
+| F1 / precision / recall | n/a | 0.614 / 0.541 / 0.709 |
+| Balanced accuracy | n/a | 0.804 |
 
 Model 1 output:
 
@@ -164,8 +166,7 @@ Model 1 output:
 road_closure_probability
 road_closure_label
 model1_threshold
-lgb_calibrated_probability
-xgb_calibrated_probability
+model_source
 ```
 
 The closure probability is passed forward into Model 2 and the recommendation engine.
@@ -187,15 +188,16 @@ The model predicts one of the following duration bands:
 - `long`
 - `very_long`
 
-The Model 2 inference bundle includes:
+The Model 2 bundle (produced by the final section of `notebooks/model2/model_duration_band.ipynb`) includes:
 
-- Model input columns.
+- Model input columns (157, including the time-aware `past_duration_*` history statistics and the Model 1 closure probability).
 - Class order.
-- Trained model components.
-- Optional class multipliers.
-- Optional very-long threshold adjustment.
+- Trained components: an equal-weight blend of LightGBM, LightGBM with sqrt-balanced class weights, XGBoost and CatBoost (both class-weighted).
+- Per-class probability multipliers tuned for macro-F1 on validation.
 
 Model 2 receives the live feature row plus the Model 1 road-closure probability. This allows the duration estimate to account for whether the event is likely to become a closure event.
+
+Held-out test window: accuracy 0.461, macro-F1 0.404, log-loss 1.122 (previous bundle: 0.467 / 0.425 / 1.204), and 74.9% of predictions within one band of the truth. Clearance time is hard to predict from report-time information alone (some events stay open for days in the source system). A TF-IDF model over the event descriptions was tested: it improved validation but not the test window, so it is not used.
 
 Model 2 output:
 
@@ -315,7 +317,7 @@ RoadGuard AI supports Mappls for map and heatmap rendering.
 Credentials can be provided through either:
 
 - Streamlit secrets in `.streamlit/secrets.toml`.
-- Environment variables in deployment platforms such as Render.
+- Streamlit Cloud app Secrets in production.
 
 Supported values:
 
@@ -326,51 +328,25 @@ MAPPLS_STATIC_KEY
 MAPPLS_ACCESS_TOKEN
 ```
 
-The app first tries OAuth token generation using `CLIENT_ID` and `CLIENT_SECRET`. If those are not available, it falls back to a static Mappls key or access token.
+`MAPPLS_STATIC_KEY` is the usual option. If `CLIENT_ID` and `CLIENT_SECRET` are set, the app generates an OAuth token from them first, then falls back to the static key. The Hotspot View shows whether the key was accepted.
 
-If Mappls credentials are not available, the app falls back to Streamlit's basic map rendering.
+If the key is missing, the Hotspot View shows an error instead of the map. If Mappls does not accept the key within 9 seconds, the map shows the reason in its top-left corner. The heatmap uses Mappls' native HeatmapLayer, so it stays aligned while zooming and panning.
 
 ## Deployment
 
-The repo includes Render deployment support.
+Recommended host: **Streamlit Community Cloud** (free, enough memory for the models, which need roughly 400–550 MB).
 
-Deployment files:
+- Main file path: `app/streamlit_app.py`
+- Python: 3.12 or newer (pinned packages in `requirements.txt` require it; the model bundles are pickled, so versions must match training).
+- Secrets (App settings → Secrets), same TOML as the local `.streamlit/secrets.toml`:
 
-```text
-render.yaml
-render-requirements.txt
+```toml
+CLIENT_ID = "..."
+CLIENT_SECRET = "..."
+MAPPLS_STATIC_KEY = ""
 ```
 
-Render service type:
-
-```text
-Web Service
-```
-
-Build command:
-
-```bash
-pip install -r render-requirements.txt
-```
-
-Start command:
-
-```bash
-streamlit run app/streamlit_app.py --server.address 0.0.0.0 --server.port $PORT --server.headless true
-```
-
-Required Render environment variables:
-
-```text
-CLIENT_ID
-CLIENT_SECRET
-```
-
-Optional:
-
-```text
-MAPPLS_STATIC_KEY
-```
+- Add the app domain (e.g. `roadguard-ai.streamlit.app`) to the Mappls application's allowed domains. Leave the Mappls IP whitelist empty, since Streamlit Cloud has no fixed outbound IP.
 
 ## Local Setup
 
@@ -384,7 +360,8 @@ source .venv/bin/activate
 Install dependencies:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt        # app
+pip install -r requirements-dev.txt    # optional notebook tools
 ```
 
 Run the app:
@@ -457,4 +434,4 @@ Add integrations with control-room alerting tools, field-officer mobile workflow
 
 RoadGuard AI helps traffic teams move from reactive incident handling to data-supported response planning. It reduces the time needed to assess an event, gives operators historical context, highlights hotspot risk, and converts model predictions into field-ready actions.
 
-The project is designed to be practical: it uses live-style leakage-safe inputs, deployable model artifacts, and an operator-friendly dashboard that can run locally or on Render.
+The project is designed to be practical: it uses live-style leakage-safe inputs, deployable model artifacts, and an operator-friendly dashboard that can run locally or on Streamlit Community Cloud.
