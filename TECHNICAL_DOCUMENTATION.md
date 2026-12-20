@@ -51,8 +51,8 @@ The final system is exposed through a Streamlit dashboard named RoadGuard AI.
 - Priority actions displayed as horizontal action cards.
 - Similar past events table.
 - Hotspot map for city-wide attention areas.
-- Optional Mappls integration with OAuth-based token generation.
-- Deployment on Streamlit Community Cloud.
+- Mappls hotspot heatmap (static key, optional OAuth client credentials).
+- Deployed on Streamlit Community Cloud: https://roadguarda1.streamlit.app/
 
 ## Repository Structure
 
@@ -153,12 +153,12 @@ Current bundle details:
 
 Held-out test window (most recent 15% of events):
 
-| Metric | Previous bundle | Current |
-|---|---|---|
-| ROC-AUC | 0.855 | 0.889 |
-| PR-AUC | 0.483 | 0.631 |
-| F1 / precision / recall | n/a | 0.614 / 0.541 / 0.709 |
-| Balanced accuracy | n/a | 0.804 |
+| Metric | Score |
+|---|---|
+| ROC-AUC | 0.889 |
+| PR-AUC | 0.631 |
+| F1 / precision / recall | 0.614 / 0.541 / 0.709 |
+| Balanced accuracy | 0.804 |
 
 Model 1 output:
 
@@ -197,7 +197,7 @@ The Model 2 bundle (produced by the final section of `notebooks/model2/model_dur
 
 Model 2 receives the live feature row plus the Model 1 road-closure probability. This allows the duration estimate to account for whether the event is likely to become a closure event.
 
-Held-out test window: accuracy 0.461, macro-F1 0.404, log-loss 1.122 (previous bundle: 0.467 / 0.425 / 1.204), and 74.9% of predictions within one band of the truth. Clearance time is hard to predict from report-time information alone (some events stay open for days in the source system). A TF-IDF model over the event descriptions was tested: it improved validation but not the test window, so it is not used.
+Held-out test window: accuracy 0.461, macro-F1 0.404, log-loss 1.122, and 74.9% of predictions within one band of the truth. Clearance time is hard to predict from report-time information alone (some events stay open for days in the source system). A TF-IDF model over the event descriptions was tested: it improved validation but not the test window, so it is not used. An ordinal (ordered-band) model was also tested and did not improve the test window.
 
 Model 2 output:
 
@@ -275,11 +275,11 @@ It produces:
 
 The dashboard presents this as:
 
-- Situation Snapshot.
-- Recommended Field Plan.
-- Priority Actions.
-- Similar Past Events.
-- Hotspot View.
+- Risk summary (overall risk, closure chance, clearance time, reliability, past activity).
+- Field plan.
+- First steps.
+- Similar past events.
+- Hotspot map.
 
 ## Application Workflow
 
@@ -292,7 +292,7 @@ The dashboard presents this as:
 7. Hotspot analytics score the location context.
 8. Recommendation logic generates a field plan.
 9. Similar incidents are retrieved.
-10. The dashboard displays the response plan and hotspot view.
+10. The dashboard displays the response plan and hotspot map.
 
 ## Dashboard UX
 
@@ -300,15 +300,17 @@ The current dashboard is designed for operational users rather than data scienti
 
 Main screens:
 
-- `Response Plan`: event input, risk summary, recommended plan, priority actions, and similar past incidents.
-- `Hotspot View`: map-based attention view for historical and live event context.
+- `Response plan`: the event form on the left; the risk summary, field plan, first steps and similar past events on the right.
+- `Hotspot map`: Mappls heatmap of past events, with cause and corridor filters and the latest reported event highlighted.
+
+Visual style: a light road-signage theme (`.streamlit/config.toml`) using the Overpass typeface, informatory-sign blue for actions, and a hazard-stripe band on the risk summary coloured by risk level.
 
 Technical labels were replaced with operational language. For example:
 
 - `event_type` becomes `Event type`.
-- `veh_type` becomes `Vehicle type`.
-- `predicted_duration_band` becomes `Expected Clearance Time`.
-- `road_closure_probability` becomes `Chance of Road Closure`.
+- `veh_type` becomes `Vehicle involved`.
+- `predicted_duration_band` becomes `Expected clearance`.
+- `road_closure_probability` becomes `Chance of road closure`.
 
 ## Mappls Integration
 
@@ -328,25 +330,8 @@ MAPPLS_STATIC_KEY
 MAPPLS_ACCESS_TOKEN
 ```
 
-`MAPPLS_STATIC_KEY` is the usual option. If `CLIENT_ID` and `CLIENT_SECRET` are set, the app generates an OAuth token from them first, then falls back to the static key. The Hotspot View shows whether the key was accepted.
-
-If the key is missing, the Hotspot View shows an error instead of the map. If Mappls does not accept the key within 9 seconds, the map shows the reason in its top-left corner. The heatmap uses Mappls' native HeatmapLayer, so it stays aligned while zooming and panning.
-
-## Deployment
-
-Recommended host: **Streamlit Community Cloud** (free, enough memory for the models, which need roughly 400–550 MB).
-
-- Main file path: `app/streamlit_app.py`
-- Python: 3.12 or newer (pinned packages in `requirements.txt` require it; the model bundles are pickled, so versions must match training).
-- Secrets (App settings → Secrets), same TOML as the local `.streamlit/secrets.toml`:
-
-```toml
-CLIENT_ID = "..."
-CLIENT_SECRET = "..."
-MAPPLS_STATIC_KEY = ""
-```
-
-- Add the app domain (e.g. `roadguard-ai.streamlit.app`) to the Mappls application's allowed domains. Leave the Mappls IP whitelist empty, since Streamlit Cloud has no fixed outbound IP.
+`MAPPLS_STATIC_KEY` is the usual option. If `CLIENT_ID` and `CLIENT_SECRET` are set, the app generates an OAuth token from them first, then falls back to the static key. 
+If the key is missing, the Hotspot map tab shows an error instead of the map. If Mappls does not accept the key within 9 seconds, the map shows the reason in its top-left corner. The heatmap uses Mappls' native HeatmapLayer, so it stays aligned while zooming and panning.
 
 ## Local Setup
 
@@ -368,12 +353,6 @@ Run the app:
 
 ```bash
 streamlit run app/streamlit_app.py
-```
-
-Or:
-
-```bash
-.venv/bin/streamlit run app/streamlit_app.py
 ```
 
 ## Key Technical Files

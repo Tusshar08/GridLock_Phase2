@@ -24,3 +24,4 @@ secrets.toml
 *.pem
 *.key
 
+.impeccable/

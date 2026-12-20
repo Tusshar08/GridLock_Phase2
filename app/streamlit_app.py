@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 import os
 import urllib.parse
@@ -15,9 +16,67 @@ from pipeline_engine import build_heatmap_points, run_full_pipeline, run_live_ev
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-RISK_COLORS = {"low": "#0f766e", "medium": "#ca8a04", "high": "#ea580c", "critical": "#dc2626"}
+BAND_HOURS = {"short": "up to 1 hour", "medium": "1 to 4 hours", "long": "4 to 24 hours", "very long": "more than a day"}
 
-st.set_page_config(page_title="RoadGuard AI", page_icon="🚦", layout="wide")
+st.set_page_config(page_title="RoadGuard AI", page_icon=":material/traffic:", layout="wide")
+
+APP_CSS = """
+<style>
+  :root {
+    --rg-bg: #EEF1F2; --rg-panel: #FFFFFF; --rg-ink: #1D2731; --rg-muted: #56636D; --rg-line: #CBD3D8;
+    --rg-blue: #1B4F9C; --rg-low: #2F7D5B; --rg-medium: #9A6F00; --rg-high: #C2501A; --rg-critical: #A8201A;
+  }
+  .block-container { padding-top: 2rem; max-width: 1280px; }
+  [data-testid="stHeaderActionElements"] { display: none; }
+  .stApp button { transition: background-color .15s ease, transform .08s ease; }
+  .stApp button:active { transform: translateY(1px); }
+  @media (prefers-reduced-motion: reduce) { .stApp button { transition: none; } .stApp button:active { transform: none; } }
+  .stApp .rg-head { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }
+  .stApp .rg-head h1 { font-size: 1.75rem; font-weight: 800; letter-spacing: -0.01em; margin: 0; padding: 0; color: var(--rg-ink); line-height: 1.1; }
+  .stApp .rg-head p { margin: 2px 0 0; color: var(--rg-muted); font-size: 0.95rem; }
+  .stApp .rg-mark { flex: none; width: 44px; height: 44px; }
+  .stApp .rg-group { font-weight: 700; font-size: 0.95rem; color: var(--rg-ink); margin: 6px 0 2px; }
+  .stApp .rg-empty { border: 1px dashed var(--rg-line); border-radius: 6px; padding: 28px 24px; color: var(--rg-muted); background: var(--rg-panel); }
+  .stApp .rg-empty strong { display: block; color: var(--rg-ink); font-size: 1.05rem; margin-bottom: 6px; }
+  .stApp .rg-empty ul { margin: 10px 0 0; padding-left: 18px; }
+
+  .stApp .rg-plate { display: block; background: var(--rg-panel); border: 1px solid var(--rg-line); border-radius: 6px; overflow: hidden; }
+  .stApp .rg-stripe { height: 12px; background: repeating-linear-gradient(135deg, var(--rg-risk) 0 14px, #FFFFFF 14px 28px); border-bottom: 1px solid var(--rg-line); }
+  .stApp .rg-plate-body { padding: 18px 22px 20px; }
+  .stApp .rg-verdict { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .stApp .rg-level { padding: 0; margin: 0 !important; font-size: 2.6rem; font-weight: 800; line-height: 1; color: var(--rg-risk); letter-spacing: -0.02em; }
+  .stApp .rg-level span { display: block; font-size: 0.95rem; font-weight: 600; color: var(--rg-muted); letter-spacing: 0; margin-bottom: 6px; }
+  .stApp .rg-score { margin: 0; font-size: 2rem; font-weight: 800; color: var(--rg-ink); font-variant-numeric: tabular-nums; }
+  .stApp .rg-score small { font-size: 1rem; font-weight: 600; color: var(--rg-muted); }
+  .stApp .rg-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 14px 24px; margin: 18px 0 0; padding-top: 16px; border-top: 1px solid var(--rg-line); }
+  .stApp .rg-facts dt { font-size: 0.85rem; color: var(--rg-muted); margin: 0; }
+  .stApp .rg-facts dd { margin: 2px 0 0; font-size: 1.15rem; font-weight: 700; color: var(--rg-ink); font-variant-numeric: tabular-nums; }
+  .stApp .rg-facts dd small { display: block; font-size: 0.85rem; font-weight: 400; color: var(--rg-muted); }
+  .stApp .rg-bar { height: 6px; background: #E3E8EB; border-radius: 3px; margin-top: 6px; overflow: hidden; }
+  .stApp .rg-bar i { display: block; height: 100%; background: var(--rg-blue); }
+
+  .stApp .rg-section { text-wrap: balance; padding: 0; font-size: 1.1rem; font-weight: 700; color: var(--rg-ink); margin: 26px 0 8px; }
+  .stApp .rg-plan { margin: 0; border-top: 1px solid var(--rg-line); }
+  .stApp .rg-plan > div { display: grid; grid-template-columns: minmax(130px, 200px) 1fr; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--rg-line); }
+  .stApp .rg-plan dt { font-weight: 700; color: var(--rg-ink); margin: 0; }
+  .stApp .rg-plan dd { overflow-wrap: anywhere; margin: 0; color: var(--rg-ink); max-width: 68ch; }
+  .stApp .rg-steps { margin: 0; padding-left: 1.4rem; color: var(--rg-ink); }
+  .stApp .rg-steps li { padding: 4px 0 4px 4px; max-width: 72ch; }
+  .stApp .rg-steps li::marker { font-weight: 800; color: var(--rg-blue); }
+  @media (max-width: 640px) {
+    .stApp .rg-plan > div { grid-template-columns: 1fr; gap: 2px; }
+    .stApp .rg-level { font-size: 2.1rem; }
+  }
+</style>
+"""
+
+ROAD_MARK = """
+<svg class="rg-mark" viewBox="0 0 44 44" aria-hidden="true">
+  <rect width="44" height="44" rx="8" fill="#1B4F9C"/>
+  <path d="M15 38 L19 6 H25 L29 38 Z" fill="#FFFFFF"/>
+  <path d="M22 9 V14 M22 19 V25 M22 30 V36" stroke="#F2B705" stroke-width="2.4" stroke-linecap="round"/>
+</svg>
+"""
 
 
 @st.cache_resource
@@ -27,17 +86,7 @@ def load_runtime_artifacts():
 
 @st.cache_data
 def load_input_reference_data() -> pd.DataFrame:
-    columns = [
-        "event_type",
-        "event_cause",
-        "corridor",
-        "police_station",
-        "junction",
-        "zone",
-        "veh_type",
-        "latitude",
-        "longitude",
-    ]
+    columns = ["event_type", "event_cause", "corridor", "police_station", "junction", "zone", "veh_type", "latitude", "longitude"]
     candidates = [
         PROJECT_ROOT / "outputs" / "features" / "road_closure_features_v1.csv",
         PROJECT_ROOT / "outputs" / "features" / "duration_base_features_v1.csv",
@@ -73,11 +122,7 @@ def get_secret(name: str) -> str:
 @st.cache_data(ttl=3300)
 def fetch_mappls_oauth_token(client_id: str, client_secret: str) -> dict:
     data = urllib.parse.urlencode(
-        {
-            "grant_type": "client_credentials",
-            "client_id": client_id,
-            "client_secret": client_secret,
-        }
+        {"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret}
     ).encode("utf-8")
     request = urllib.request.Request(
         "https://outpost.mappls.com/api/security/oauth/token",
@@ -121,39 +166,54 @@ def resolve_mappls_auth() -> dict:
 
 
 def event_input_form(history_df: pd.DataFrame, input_reference_df: pd.DataFrame | None = None) -> dict:
-    st.subheader("Report a New Traffic Event")
-    st.caption("Enter what is known now. The app will estimate risk and suggest the first response plan.")
-
     input_df = input_reference_df if input_reference_df is not None and not input_reference_df.empty else history_df
     selector_df = pd.concat([input_df, history_df], ignore_index=True, sort=False)
     for col in ["corridor", "police_station", "junction", "zone"]:
         if col not in selector_df.columns:
             selector_df[col] = "unknown"
 
-    with st.form("event_input"):
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            event_type = st.selectbox("Event type", clean_options(selector_df["event_type"]), index=0, format_func=display_option)
-            event_cause = st.selectbox("Main cause", clean_options(selector_df["event_cause"]), index=0, format_func=display_option)
-            start_date = st.date_input("Event date", value=datetime.now().date())
-            start_clock = st.time_input("Event time", value=time(18, 0))
-        with c2:
-            created_date = st.date_input("Reported date", value=datetime.now().date())
+    def pick(label: str, col: str):
+        return st.selectbox(label, clean_options(selector_df[col]), index=0, format_func=display_option)
+
+    with st.form("event_input", border=True):
+        st.markdown('<p class="rg-group">What happened</p>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        with a:
+            event_type = pick("Event type", "event_type")
+        with b:
+            event_cause = pick("Main cause", "event_cause")
+        veh_type = pick("Vehicle involved", "veh_type")
+        description = st.text_area(
+            "Description", value="Traffic obstruction reported near major junction, congestion expected.", height=90
+        )
+
+        st.markdown('<p class="rg-group">Where</p>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        with a:
+            corridor = pick("Road corridor", "corridor")
+        with b:
+            junction = pick("Junction", "junction")
+        a, b = st.columns(2)
+        with a:
+            police_station = pick("Police station", "police_station")
+        with b:
+            zone = pick("City zone", "zone")
+        a, b = st.columns(2)
+        with a:
             latitude = st.number_input("Latitude", value=float(pd.to_numeric(selector_df["latitude"], errors="coerce").median()), format="%.6f")
+        with b:
             longitude = st.number_input("Longitude", value=float(pd.to_numeric(selector_df["longitude"], errors="coerce").median()), format="%.6f")
-        with c3:
-            corridor = st.selectbox("Road corridor", clean_options(selector_df["corridor"]), index=0, format_func=display_option)
-            police_station = st.selectbox("Police station", clean_options(selector_df["police_station"]), index=0, format_func=display_option)
-            junction = st.selectbox("Junction", clean_options(selector_df["junction"]), index=0, format_func=display_option)
 
-        c4, c5 = st.columns(2)
-        with c4:
-            zone = st.selectbox("City zone", clean_options(selector_df["zone"]), index=0, format_func=display_option)
-        with c5:
-            veh_type = st.selectbox("Vehicle type", clean_options(selector_df["veh_type"]), index=0, format_func=display_option)
+        st.markdown('<p class="rg-group">When</p>', unsafe_allow_html=True)
+        a, b, c = st.columns(3)
+        with a:
+            start_date = st.date_input("Event date", value=datetime.now().date())
+        with b:
+            start_clock = st.time_input("Event time", value=time(18, 0))
+        with c:
+            created_date = st.date_input("Reported on", value=datetime.now().date())
 
-        description = st.text_area("What happened?", value="Traffic obstruction reported near major junction, congestion expected.")
-        submitted = st.form_submit_button("Get Response Plan", type="primary")
+        submitted = st.form_submit_button("Get response plan", type="primary", width="stretch")
 
     return {
         "submitted": submitted,
@@ -172,41 +232,145 @@ def event_input_form(history_df: pd.DataFrame, input_reference_df: pd.DataFrame 
     }
 
 
+def priority_steps(closure_probability: float, risk_level: str, band: str, hotspot_score: float) -> list[str]:
+    steps = []
+    if risk_level in {"high", "critical"}:
+        steps.append("Send the first response team now and update the control room when they arrive.")
+    else:
+        steps.append("Assign a patrol unit and reassess once the field team confirms the scene.")
+    if closure_probability >= 0.50:
+        steps.append("Keep one diversion route ready before traffic backs up.")
+    else:
+        steps.append("Watch the approach roads and prepare a diversion only if queues start building.")
+    if band in {"long", "very long"}:
+        steps.append("Plan for a long clearance window and alert the teams at nearby junctions.")
+    else:
+        steps.append("Expect a short clearance window, but keep equipment ready in case the scene escalates.")
+    if hotspot_score >= 50:
+        steps.append("This is a known pressure point: watch for spillover at nearby junctions.")
+    return steps
+
+
+def render_result(result) -> None:
+    rec = result.recommendation_row.iloc[0]
+    esc = lambda v: html.escape(str(v))
+    closure = float(result.model1_prediction.get("road_closure_probability", 0.0))
+    band = str(result.model2_prediction.get("predicted_duration_band", "unknown")).replace("_", " ").lower()
+    confidence = float(result.model2_prediction.get("prediction_confidence", rec.get("prediction_confidence", 0.0)))
+    confidence_note = "high" if confidence >= 0.70 else "moderate" if confidence >= 0.50 else "low"
+    risk_level = str(rec["risk_level"]).lower()
+    hotspot_score = float(rec.get("hotspot_score", 0.0))
+    hotspot_level = str(rec.get("hotspot_level", "n/a")).replace("_", " ").capitalize()
+
+    st.markdown(
+        f"""
+<section class="rg-plate" style="--rg-risk: var(--rg-{esc(risk_level)}, var(--rg-ink))" aria-label="Risk summary">
+  <div class="rg-stripe" aria-hidden="true"></div>
+  <div class="rg-plate-body">
+    <div class="rg-verdict">
+      <p class="rg-level"><span>Overall risk</span>{esc(risk_level.capitalize())}</p>
+      <p class="rg-score">{float(rec['risk_score']):.0f}<small> / 100 risk score</small></p>
+    </div>
+    <dl class="rg-facts">
+      <div><dt>Chance of road closure</dt><dd>{closure * 100:.0f}%</dd>
+        <div class="rg-bar" aria-hidden="true"><i style="width:{min(closure, 1) * 100:.0f}%"></i></div></div>
+      <div><dt>Expected clearance</dt><dd>{esc(band.capitalize())}<small>{esc(BAND_HOURS.get(band, ""))}</small></dd></div>
+      <div><dt>Estimate reliability</dt><dd>{confidence * 100:.0f}%<small>{confidence_note}</small></dd></div>
+      <div><dt>Past activity here</dt><dd>{esc(hotspot_level)}<small>pressure score {hotspot_score:.0f}</small></dd></div>
+    </dl>
+  </div>
+</section>
+""",
+        unsafe_allow_html=True,
+    )
+
+    plan = [
+        ("People to send", rec.get("manpower") or "2 officers and 1 patrol unit"),
+        ("Barricading", rec.get("barricading") or "Local channelization with cones and signage near the incident point."),
+        ("Diversion", rec.get("diversion") or "Prepare a local diversion if the queue spills to the next junction."),
+        ("Control room", rec.get("control_room") or "Notify station control and check in every 15 minutes."),
+        ("Equipment", str(rec.get("equipment") or "reflective jackets, traffic cones").capitalize()),
+    ]
+    rows = "".join(f"<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>" for k, v in plan)
+    steps = "".join(f"<li>{esc(s)}</li>" for s in priority_steps(closure, risk_level, band, hotspot_score))
+    st.markdown(
+        f'<h2 class="rg-section">Field plan</h2><dl class="rg-plan">{rows}</dl>'
+        f'<h2 class="rg-section">First steps</h2><ol class="rg-steps">{steps}</ol>'
+        '<h2 class="rg-section">Similar past events</h2>',
+        unsafe_allow_html=True,
+    )
+
+    similar_cols = {
+        "start_datetime": "When", "event_cause": "Cause", "corridor": "Corridor", "junction": "Junction",
+        "police_station": "Police station", "predicted_duration_band": "Clearance", "risk_level": "Risk", "risk_score": "Score",
+    }
+    similar = result.similar_incidents
+    cols = [c for c in similar_cols if c in similar.columns]
+    table = similar[cols].head(10).rename(columns=similar_cols).copy()
+    for col in ["Cause", "Corridor", "Junction", "Police station", "Clearance", "Risk"]:
+        if col in table:
+            table[col] = table[col].map(display_option)
+    if "When" in table:
+        table["When"] = pd.to_datetime(table["When"], errors="coerce", utc=True).dt.strftime("%d %b %Y, %H:%M")
+    st.dataframe(
+        table, width="stretch", hide_index=True,
+        column_config={"Score": st.column_config.NumberColumn(format="%.0f")},
+    )
+    st.download_button(
+        "Download plan (CSV)",
+        data=result.recommendation_row.to_csv(index=False).encode("utf-8"),
+        file_name="roadguard_response_plan.csv",
+        mime="text/csv",
+    )
+
+
 HOTSPOT_MAP_TEMPLATE = """
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;700&display=swap">
     <style>
-      html, body { margin:0; padding:0; height:100%; font:13px/1.4 system-ui, -apple-system, Segoe UI, Arial, sans-serif; }
-      #wrap { position:relative; height:__HEIGHT__px; width:100%; background:#e5e7eb; border-radius:10px; overflow:hidden; }
+      html, body { margin:0; padding:0; height:100%; font:13px/1.4 Overpass, system-ui, -apple-system, "Segoe UI", Arial, sans-serif; color:#1D2731; }
+      #wrap { position:relative; height:__HEIGHT__px; width:100%; background:#E3E8EB; border:1px solid #CBD3D8; border-radius:6px; overflow:hidden; box-sizing:border-box; }
       #map { position:absolute; inset:0; }
-      .panel { position:absolute; z-index:1000; background:#fff; border-radius:8px; box-shadow:0 1px 8px rgba(15,23,42,.25); padding:8px 10px; }
+      .panel { position:absolute; z-index:1000; background:#fff; border:1px solid #CBD3D8; border-radius:6px; box-shadow:0 1px 3px rgba(29,39,49,.18); padding:8px 10px; }
       .legend { left:12px; bottom:12px; }
-      .gradient { width:160px; height:10px; border-radius:999px; margin:6px 0 2px; background:linear-gradient(90deg,#22c55e,#fde047,#f97316,#dc2626); }
+      .legend strong { font-weight:700; }
+      .gradient { width:160px; height:8px; border-radius:4px; margin:6px 0 2px; background:linear-gradient(90deg,#22c55e,#fde047,#f97316,#dc2626); }
+      .legend .ends { display:flex; justify-content:space-between; color:#56636D; }
+      .legend p { margin:6px 0 0; max-width:190px; color:#56636D; }
+      .legend .you { display:flex; align-items:center; gap:6px; margin-top:6px; }
+      .legend .you i { width:10px; height:10px; border-radius:999px; background:#1B4F9C; border:2px solid #fff; box-shadow:0 0 0 1px #1B4F9C; }
       .tools { top:12px; right:12px; display:flex; gap:6px; padding:6px; }
-      .tools button { border:1px solid #cbd5e1; background:#fff; border-radius:6px; padding:5px 9px; cursor:pointer; font:600 12px system-ui, Arial; color:#0f172a; }
-      .tools button:hover { background:#f1f5f9; }
-      .badge { top:12px; left:12px; max-width:55%; font-size:12px; color:#991b1b; background:#fef2f2; }
-      .live-dot { width:16px; height:16px; border-radius:999px; background:#2563eb; border:3px solid #fff; box-shadow:0 0 0 3px rgba(37,99,235,.45); animation:pulse 1.6s infinite; }
-      @keyframes pulse { 0% { box-shadow:0 0 0 0 rgba(37,99,235,.6); } 100% { box-shadow:0 0 0 16px rgba(37,99,235,0); } }
+      .tools button { min-width:44px; height:44px; border:1px solid #CBD3D8; background:#fff; border-radius:6px; padding:0 12px; cursor:pointer; touch-action:manipulation;
+                      font:700 14px Overpass, system-ui, Arial; color:#1D2731; }
+      .tools button:hover { background:#EEF1F2; }
+      .tools button:active { transform:translateY(1px); }
+      .tools button:focus-visible { outline:2px solid #1B4F9C; outline-offset:2px; }
+      .badge { top:12px; left:12px; max-width:55%; color:#8A1C16; background:#FDF0EF; border-color:#E9B8B4; }
+      .live-dot { width:16px; height:16px; border-radius:999px; background:#1B4F9C; border:3px solid #fff; box-shadow:0 0 0 3px rgba(27,79,156,.45); animation:pulse 1.6s infinite; }
+      @keyframes pulse { 0% { box-shadow:0 0 0 0 rgba(27,79,156,.6); } 100% { box-shadow:0 0 0 16px rgba(27,79,156,0); } }
+      @media (prefers-reduced-motion: reduce) { .live-dot { animation:none; } }
     </style>
   </head>
   <body>
     <div id="wrap">
-      <div id="map"></div>
-      <div class="panel badge" id="engine" style="display:none"></div>
+      <div id="map" role="region" aria-label="Hotspot heatmap"></div>
+      <div class="panel badge" id="engine" role="alert" style="display:none"></div>
       <div class="panel tools">
-        <button id="zin" title="Zoom in">+</button>
-        <button id="zout" title="Zoom out">&minus;</button>
-        <button id="fit" title="Fit all events">Fit</button>
-        <button id="live" title="Go to latest event">Latest event</button>
+        <button id="zin" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+        <button id="zout" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+        <button id="fit" type="button" title="Show all events">Fit</button>
+        <button id="live" type="button" title="Go to the event you just reported">Latest event</button>
       </div>
       <div class="panel legend">
         <strong>Heat intensity</strong>
         <div class="gradient"></div>
-        <div style="display:flex;justify-content:space-between;"><span>Lower</span><span>Higher</span></div>
+        <div class="ends"><span>Lower</span><span>Higher</span></div>
+        <p>More closures and longer clearances show brighter. Click a dark dot for details.</p>
+        <div class="you" id="you"><i></i>Your latest event</div>
       </div>
     </div>
     <script>
@@ -215,10 +379,11 @@ HOTSPOT_MAP_TEMPLATE = """
       const token = __TOKEN__;
       const live = points.find(p => p.is_live) || null;
       const maxW = Math.max(1, ...points.map(p => p.weight));
-      let api = null;      // {zoomIn, zoomOut, fit, goLive}
+      let api = null;
       let timer = null;
 
-      function popup(p) { return '<b>' + p.title + '</b><br>' + p.subtitle; }
+      const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      function popup(p) { return '<b>' + esc(p.title) + '</b><br>' + esc(p.subtitle); }
       function setEngine(text) { const b = document.getElementById('engine'); b.textContent = text; b.style.display = text ? 'block' : 'none'; }
       function bounds() {
         const lats = points.map(p => p.latitude), lngs = points.map(p => p.longitude);
@@ -227,7 +392,6 @@ HOTSPOT_MAP_TEMPLATE = """
 
       function fail(reason) { clearTimeout(timer); setEngine('Map could not load: ' + reason + '.'); }
 
-      // Mappls native map + native HeatmapLayer
       function startMappls() {
         timer = setTimeout(() => { if (!api) fail('Mappls did not accept the key (check the key and the allowed domains in the Mappls console)'); }, 9000);
         window.initMap = function () {
@@ -241,7 +405,7 @@ HOTSPOT_MAP_TEMPLATE = """
                   gradient: ['rgba(0,0,0,0)', '#22c55e', '#fde047', '#f97316', '#dc2626'] });
                 points.filter(p => !p.is_live).slice(0, 60).forEach(p => {
                   const m = new mappls.Marker({ map: map, position: { lat: p.latitude, lng: p.longitude },
-                    icon: { html: '<div style="width:7px;height:7px;border-radius:999px;background:#111827;border:1px solid #fff;opacity:.75"></div>', width: 7, height: 7 } });
+                    icon: { html: '<div style="width:7px;height:7px;border-radius:999px;background:#1D2731;border:1px solid #fff;opacity:.75"></div>', width: 7, height: 7 } });
                   m.addListener('click', () => new mappls.InfoWindow({ map: map, position: { lat: p.latitude, lng: p.longitude }, content: popup(p) }));
                 });
                 if (live) {
@@ -276,7 +440,7 @@ HOTSPOT_MAP_TEMPLATE = """
       document.getElementById('zout').onclick = () => { try { api && api.zoomOut(); } catch (e) {} };
       document.getElementById('fit').onclick = () => { try { api && api.fit(); } catch (e) {} };
       document.getElementById('live').onclick = () => { try { api && api.goLive(); } catch (e) {} };
-      if (!live) document.getElementById('live').style.display = 'none';
+      if (!live) { document.getElementById('live').style.display = 'none'; document.getElementById('you').style.display = 'none'; }
       startMappls();
     </script>
   </body>
@@ -284,144 +448,63 @@ HOTSPOT_MAP_TEMPLATE = """
 """
 
 
-def show_hotspot_map(points: list[dict], center: tuple[float, float], token: str, height: int = 560) -> None:
+def show_hotspot_map(points: list[dict], center: tuple[float, float], token: str, height: int = 580) -> None:
     """Hotspot heatmap on Mappls."""
-    html = (
+    page = (
         HOTSPOT_MAP_TEMPLATE.replace("__POINTS__", json.dumps(points))
         .replace("__CENTER__", json.dumps([float(center[0]), float(center[1])]))
         .replace("__TOKEN__", json.dumps(token))
         .replace("__HEIGHT__", str(height))
     )
-    components.html(html, height=height + 10, scrolling=False)
+    components.html(page, height=height + 4, scrolling=False)
 
 
 def main() -> None:
-    st.title("RoadGuard AI")
-    st.caption("Quick risk estimate, response guidance, and hotspot view for traffic events.")
+    st.markdown(APP_CSS, unsafe_allow_html=True)
+    st.markdown(
+        f'<header class="rg-head">{ROAD_MARK}<div><h1 translate="no">RoadGuard AI</h1>'
+        "<p>Plan the first response to a reported traffic event in Bengaluru.</p></div></header>",
+        unsafe_allow_html=True,
+    )
 
     artifacts = load_runtime_artifacts()
     df = artifacts.risk_playbooks
     input_reference_df = load_input_reference_data()
-
     token_result = resolve_mappls_auth()
     access_token = token_result.get("access_token") if token_result.get("ok") else None
 
-    tab_input, tab_heatmap = st.tabs(["Response Plan", "Hotspot View"])
+    tab_plan, tab_map = st.tabs(["Response plan", "Hotspot map"])
 
-    with tab_input:
-        event = event_input_form(df, input_reference_df)
+    with tab_plan:
+        left, right = st.columns([5, 7], gap="large")
+        with left:
+            event = event_input_form(df, input_reference_df)
         if event["submitted"]:
-            result = run_live_event_workflow(PROJECT_ROOT, artifacts, event)
-            st.session_state["latest_result"] = result
-
-        if "latest_result" in st.session_state:
-            result = st.session_state["latest_result"]
-            rec = result.recommendation_row.iloc[0]
-            closure_probability = float(result.model1_prediction.get("road_closure_probability", 0.0))
-            predicted_band = str(result.model2_prediction.get("predicted_duration_band", "unknown")).replace("_", " ").title()
-            prediction_confidence = float(result.model2_prediction.get("prediction_confidence", rec.get("prediction_confidence", 0.0)))
-            if prediction_confidence >= 0.70:
-              confidence_note = "High"
-            elif prediction_confidence >= 0.50:
-              confidence_note = "Moderate"
+            with st.spinner("Building the response plan…"):
+                st.session_state["latest_result"] = run_live_event_workflow(PROJECT_ROOT, artifacts, event)
+        with right:
+            if "latest_result" in st.session_state:
+                render_result(st.session_state["latest_result"])
             else:
-              confidence_note = "Low"
+                st.markdown(
+                    '<div class="rg-empty"><strong>No event yet</strong>'
+                    "Describe the event on the left and choose <b>Get response plan</b>. You will see:"
+                    "<ul><li>the overall risk and chance of a road closure</li><li>how long clearance is likely to take</li>"
+                    "<li>who to send, barricading and diversion</li><li>similar past events</li></ul></div>",
+                    unsafe_allow_html=True,
+                )
 
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Overall Risk", str(rec["risk_level"]).upper())
-            c2.metric("Risk Score", f"{float(rec['risk_score']):.1f}/100")
-            c3.metric("Chance of Road Closure", f"{closure_probability * 100:.1f}%")
-            c4.metric("Expected Clearance Time", predicted_band)
-
-            st.subheader("Situation Snapshot")
-            s1, s2, s3 = st.columns(3)
-            s1.info(f"Reliability of this estimate: {prediction_confidence * 100:.1f}% ({confidence_note})")
-            s2.info(f"Past activity in this area: {str(rec.get('hotspot_level', 'n/a')).replace('_', ' ').title()}")
-            s3.info(f"Local pressure score: {float(rec.get('hotspot_score', 0.0)):.2f}")
-
-            st.subheader("Recommended Field Plan")
-            manpower = str(rec.get("manpower") or "2 officers + 1 patrol unit")
-            barricading = str(rec.get("barricading") or "Local channelization with cones/signage near incident point.")
-            diversion = str(rec.get("diversion") or "Prepare local diversion if queue spills to adjacent junction.")
-            control_room = str(rec.get("control_room") or "Notify station control and monitor every 15 minutes.")
-            equipment = str(rec.get("equipment") or "reflective jackets, traffic cones")
-
-            field_plan = pd.DataFrame(
-                [
-                    {"Area": "People to send", "Recommendation": manpower},
-                    {"Area": "Barricading", "Recommendation": barricading},
-                    {"Area": "Diversion plan", "Recommendation": diversion},
-                    {"Area": "Control room update", "Recommendation": control_room},
-                    {"Area": "Equipment to carry", "Recommendation": equipment},
-                ]
-            )
-            st.dataframe(field_plan, use_container_width=True, hide_index=True)
-
-            st.subheader("Priority Actions")
-            action_items = []
-            if closure_probability >= 0.50:
-                action_items.append("Keep one diversion route ready before traffic backs up.")
-            else:
-                action_items.append("Monitor the approach roads and prepare diversion only if queues start building.")
-            if str(rec.get("risk_level", "")).lower() in {"high", "critical"}:
-                action_items.append("Send the first response team immediately and update the control room after arrival.")
-            else:
-                action_items.append("Assign a patrol unit and reassess once the field team confirms the scene.")
-            if predicted_band.lower() in {"long", "very long", "very_long"}:
-                action_items.append("Plan for a longer clearance window and alert nearby junction teams.")
-            else:
-                action_items.append("Expect a shorter clearance window, but keep equipment ready in case the scene escalates.")
-            if float(rec.get("hotspot_score", 0.0)) >= 50:
-                action_items.append("Treat this as a known pressure point and watch spillover at nearby junctions.")
-            action_cols = st.columns(len(action_items))
-            for index, (column, item) in enumerate(zip(action_cols, action_items), start=1):
-                with column:
-                    st.info(f"Step {index}\n\n{item}")
-
-            st.subheader("Similar Past Events")
-            similar_cols = {
-                "start_datetime": "When",
-                "event_cause": "Cause",
-                "corridor": "Corridor",
-                "police_station": "Police Station",
-                "junction": "Junction",
-                "zone": "Zone",
-                "predicted_duration_band": "Clearance Time",
-                "risk_level": "Risk",
-                "risk_score": "Score",
-            }
-            cols = [c for c in similar_cols if c in result.similar_incidents.columns]
-            st.dataframe(
-                result.similar_incidents[cols].head(10).rename(columns=similar_cols),
-                use_container_width=True,
-                hide_index=True,
-            )
-
-            st.download_button(
-                "Download Response Details",
-                data=result.recommendation_row.to_csv(index=False).encode("utf-8"),
-                file_name="roadguard_ai_response_details.csv",
-                mime="text/csv",
-            )
-        else:
-            st.info("Fill the event details and click Get Response Plan.")
-
-    with tab_heatmap:
-        st.subheader("City Hotspots")
-        st.caption("Use this view to see where events may need extra attention. Your latest reported event is highlighted when available.")
-        c1, c2, c3 = st.columns(3)
+    with tab_map:
+        c1, c2, c3 = st.columns([2, 3, 3])
         with c1:
             max_points = st.slider("Events to show", 100, 3500, 1500, step=100)
         with c2:
-            selected_causes = st.multiselect("Show only these causes", sorted(df["event_cause"].unique()), format_func=display_option)
+            selected_causes = st.multiselect("Causes", sorted(df["event_cause"].unique()), format_func=display_option, placeholder="All causes")
         with c3:
-            selected_corridors = st.multiselect("Show only these corridors", sorted(df["corridor"].unique()), format_func=display_option)
+            selected_corridors = st.multiselect("Corridors", sorted(df["corridor"].unique()), format_func=display_option, placeholder="All corridors")
 
-        live_event_row = None
         latest_result = st.session_state.get("latest_result")
-        if latest_result is not None:
-            live_event_row = latest_result.recommendation_row.iloc[0]
-
+        live_event_row = latest_result.recommendation_row.iloc[0] if latest_result is not None else None
         heat_points = build_heatmap_points(
             artifacts.risk_playbooks,
             max_points=max_points,
@@ -430,7 +513,7 @@ def main() -> None:
             live_event_row=live_event_row,
         )
         if not access_token:
-            st.error(token_result.get("error"), icon="⚠️")
+            st.error(token_result.get("error"), icon=":material/warning:")
         elif heat_points:
             center = (
                 sum(point["latitude"] for point in heat_points) / len(heat_points),
@@ -438,7 +521,8 @@ def main() -> None:
             )
             show_hotspot_map(heat_points, center, access_token)
         else:
-            st.info("No heatmap points match the current filters.")
+            st.info("No events match these filters. Clear a cause or corridor to see more.")
+
 
 if __name__ == "__main__":
     main()
