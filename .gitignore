@@ -16,4 +16,12 @@ Thumbs.db
 .idea/
 
 .env
+.env.*
 *.local
+.streamlit/*
+!.streamlit/config.toml
+secrets.toml
+*.pem
+*.key
+
+.impeccable/

@@ -1,0 +1,13 @@
+[theme]
+base = "light"
+primaryColor = "#1B4F9C"
+backgroundColor = "#EEF1F2"
+secondaryBackgroundColor = "#E3E8EB"
+textColor = "#1D2731"
+borderColor = "#CBD3D8"
+showWidgetBorder = true
+baseRadius = "6px"
+font = "Overpass:https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;700;800&display=swap"
+
+[client]
+toolbarMode = "minimal"

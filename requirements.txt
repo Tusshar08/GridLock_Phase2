@@ -1,6 +1,9 @@
-pandas
-numpy
-matplotlib
-seaborn
-ipykernel
-jupyter
+# Pinned to the versions the model bundles were trained with (Python 3.12+).
+streamlit==1.68.0
+pandas==3.0.3
+numpy==2.4.6
+scikit-learn==1.9.0
+lightgbm==4.6.0
+xgboost==3.3.0
+catboost==1.2.10
+joblib==1.5.3
